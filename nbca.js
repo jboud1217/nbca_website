@@ -422,8 +422,16 @@ function nbcaFormKind(pathname) {
        sl-select is kept in the DOM (hidden) so Angular's form state still
        drives submission — radio clicks write back to it. CSS-based hide via
        the stable MemberClicks field ID means any Angular re-render keeps
-       the dropdown invisible (no flash on change). */
-    + ' sl-select[id*="_212914070_"], app-single-select[id*="_212914070_"] { display: none !important; }'
+       the dropdown invisible (no flash on change).
+       SCOPED to html[data-nbca-mt-radios="1"], which the radio tick() sets
+       ONLY while a radio group is actually on screen. If MemberClicks renders
+       Member Type as a searchable "Search or select…" dropdown (its options
+       aren't readable sl-option children, so no radios can be built), the flag
+       stays off and the native control remains visible — otherwise the field
+       would be hidden with nothing in its place and the form couldn't be
+       submitted. A hidden Shoelace select also never populates its options,
+       so hiding unconditionally made the control permanently empty. */
+    + ' html[data-nbca-mt-radios="1"] sl-select[id*="_212914070_"], html[data-nbca-mt-radios="1"] app-single-select[id*="_212914070_"] { display: none !important; }'
     /* DON'T use `formly-field:has(...)` to hide the Member Type or Organization
        formly-fields — MemberClicks wraps the whole form section in an outer
        formly-field, and CSS `:has()` matches EVERY ancestor formly-field, not
@@ -1467,6 +1475,7 @@ function nbcaFormKind(pathname) {
 
   function tick() {
     var selects = document.querySelectorAll('sl-select');
+    var radiosActive = false;
     for (var i = 0; i < selects.length; i++) {
       var s = selects[i];
       if (!isMemberTypeSelect(s)) continue;
@@ -1480,10 +1489,22 @@ function nbcaFormKind(pathname) {
       var existing = anchor.parentNode.querySelector(':scope > .nbca-radio-group');
       if (existing) {
         syncRadioState(existing, s);
+        radiosActive = true;
         continue;
       }
       buildRadios(s);
+      // buildRadios no-ops when the select has no readable options (e.g. a
+      // searchable "Search or select…" control). Only treat radios as active
+      // if a group was actually created.
+      if (anchor.parentNode.querySelector(':scope > .nbca-radio-group')) radiosActive = true;
     }
+    // The CSS hide of the native Member Type control is scoped to this flag:
+    // hide it ONLY while our radios are on screen, otherwise leave the native
+    // dropdown visible and usable. Without this, a form whose Member Type is a
+    // searchable dropdown (no static options -> no radios) is hidden with
+    // nothing in its place, leaving the field permanently blank.
+    if (radiosActive) document.documentElement.setAttribute('data-nbca-mt-radios', '1');
+    else document.documentElement.removeAttribute('data-nbca-mt-radios');
   }
 
   tick();
