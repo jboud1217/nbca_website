@@ -451,6 +451,21 @@ function nbcaFormKind(pathname) {
     + ' .nbca-radio-option:has(input[type="radio"]:checked) { border-color: #005189; background: #eef5fa; box-shadow: 0 0 0 2px rgba(0,81,137,0.15); }'
     + ' .nbca-radio-label { flex: 1; }'
 
+    /* ng-select driving (Member Type / State are app-single-select / ng-select,
+       NOT sl-select). They have no settable .value and no readable options at
+       rest — options exist in the DOM only while the panel is open — so the
+       only reliable way to set one is to open the panel and click the matching
+       .ng-option, exactly as a user would. While we do that programmatically we
+       flag the <html> so the panel can't flash on screen (it may be appended to
+       <body>, outside the hidden host). opacity:0 (not display:none) keeps the
+       options in the DOM and click-dispatchable. */
+    + ' html[data-nbca-ng-driving="1"] .ng-dropdown-panel { opacity: 0 !important; pointer-events: none !important; }'
+    /* Visually hide the native ng-select once radios replace it, WITHOUT
+       display:none (which would stop us driving it). The element stays in the
+       render tree and stays scriptable; radio clicks write back through it so
+       Angular's form state still drives submission. */
+    + ' .nbca-ng-hidden { position: absolute !important; width: 1px !important; height: 1px !important; margin: -1px !important; padding: 0 !important; overflow: hidden !important; clip: rect(0 0 0 0) !important; border: 0 !important; opacity: 0 !important; pointer-events: none !important; }'
+
     /* Translucent full-viewport overlay shown after a Member Type radio
        toggle, while Angular re-validates and re-renders the form. Sits ABOVE
        the form flash so the user sees a steady loader instead of the form
@@ -875,6 +890,73 @@ function nbcaFormKind(pathname) {
     }
   }
 
+  // --- State pre-fill via ng-select --------------------------------------
+  // The address widget renders State as an app-single-select / ng-select, not
+  // an sl-input/sl-select, so the fieldMap selector above never matches it and
+  // `&state=Georgia` from the magic link did nothing. ng-select has no settable
+  // .value and renders its options only while the panel is open, so the only
+  // reliable way to set it is to open the panel and click the matching option —
+  // exactly what a user does. We hide the panel during this drive (the
+  // data-nbca-ng-driving flag) so nothing flashes. It only fires if State is
+  // still EMPTY, so it never fights a profile-prefilled or user-chosen value.
+  var ngDriving = false;
+  function ngContainer(ng) { return ng.querySelector('.ng-select-container') || ng; }
+  function ngOpen(ng) { ngContainer(ng).dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); }
+  function ngClose(ng) { ngContainer(ng).dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); }
+  function ngCurrentLabel(ng) {
+    var v = ng.querySelector('.ng-value-label, .ng-value');
+    return v ? (v.textContent || '').replace(/\s+/g, ' ').trim() : '';
+  }
+  function ngPickByLabel(ng, wanted, onDone) {
+    if (ngDriving) { if (onDone) onDone(false); return; }
+    ngDriving = true;
+    document.documentElement.setAttribute('data-nbca-ng-driving', '1');
+    function release(ok) {
+      setTimeout(function () {
+        document.documentElement.removeAttribute('data-nbca-ng-driving');
+        ngDriving = false;
+        if (onDone) onDone(ok);
+      }, 80);
+    }
+    var want = String(wanted).replace(/\s+/g, ' ').trim().toLowerCase();
+    ngOpen(ng);
+    var tries = 0;
+    var iv = setInterval(function () {
+      tries++;
+      var opts = document.querySelectorAll('.ng-dropdown-panel .ng-option, .ng-option');
+      var match = null;
+      for (var i = 0; i < opts.length; i++) {
+        if ((opts[i].textContent || '').replace(/\s+/g, ' ').trim().toLowerCase() === want) { match = opts[i]; break; }
+      }
+      if (match) {
+        clearInterval(iv);
+        match.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        match.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        match.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        release(true);
+        return;
+      }
+      if (tries > 20) { clearInterval(iv); ngClose(ng); release(false); }
+    }, 50);
+  }
+  function findStateNgSelect() {
+    var host = document.querySelector('[id*="_states_"]');
+    if (!host) return null;
+    return host.matches('ng-select') ? host : host.querySelector('ng-select');
+  }
+  var stateAttempts = 0, stateDone = false;
+  function maybeFillStateNgSelect() {
+    if (stateDone || !presets.state || ngDriving || stateAttempts >= 6) return;
+    var ng = findStateNgSelect();
+    if (!ng) return; // not on the address step yet
+    if (ngCurrentLabel(ng)) { stateDone = true; return; } // already set (profile/user)
+    stateAttempts++;
+    ngPickByLabel(ng, presets.state, function (ok) {
+      if (ok) { stateDone = true; }
+      // on failure leave stateDone=false so a later mutation retries (capped)
+    });
+  }
+
   function isPrimaryWrapper(w) {
     var typeEl = w.querySelector('.registrant__type');
     return !!(typeEl && typeEl.textContent.indexOf('(Self)') !== -1);
@@ -926,6 +1008,7 @@ function nbcaFormKind(pathname) {
     hideOrgFields();
     hideMembershipOptions();
     fillEmptyFields();
+    maybeFillStateNgSelect();
     reMarkLinkedWrappers();
     addVerifyBanners();
 
@@ -1000,6 +1083,7 @@ function nbcaFormKind(pathname) {
     // primary registrant first), so it never overwrites the user or a
     // household member.
     fillEmptyFields();
+    maybeFillStateNgSelect();
     for (var i = 0; i < mutations.length; i++) {
       var added = mutations[i].addedNodes;
       for (var j = 0; j < added.length; j++) {
@@ -2830,6 +2914,241 @@ function nbcaFormKind(pathname) {
       cardGrid: !!document.querySelector('formly-group.credit-card'),
       verifyBanners: document.querySelectorAll('.nbca-verify-banner').length,
       buttons: btns
+    };
+  };
+})();
+
+/* ============================================================
+   JOIN FORM — Member Type as radio buttons (ng-select).
+
+   On the join form MemberClicks renders "Member Type" as an
+   app-single-select / ng-select (NOT an sl-select), so the sl-select radio
+   block earlier in this file no-ops and the field shows as a searchable
+   dropdown. This block replaces that dropdown with radio cards.
+
+   ng-select has no settable .value and renders its options only while the
+   panel is open, so we drive it the way a user does: open the panel, click the
+   matching .ng-option. The native control stays in the DOM (visually hidden but
+   scriptable via .nbca-ng-hidden) so Angular's form state still drives Submit.
+
+   SAFETY: if options can't be read, we leave the native dropdown visible. If a
+   radio click fails to register a selection (verified by reading the
+   ng-select's shown value right after), we REMOVE the radios so the native
+   dropdown reappears — Submit can never get stuck with no way to pick.
+   ============================================================ */
+(function () {
+  if (typeof nbcaFormKind !== 'function' || nbcaFormKind() !== 'join') return;
+
+  var MT = '_212914070_';
+  var driving = false, reading = false, gaveUp = false;
+
+  function ngContainer(ng) { return ng.querySelector('.ng-select-container') || ng; }
+  function ngOpen(ng) { ngContainer(ng).dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); }
+  function ngClose(ng) { ngContainer(ng).dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); }
+  function ngOptions() { return document.querySelectorAll('.ng-dropdown-panel .ng-option, .ng-option'); }
+  function ngLabel(ng) {
+    var v = ng.querySelector('.ng-value-label, .ng-value');
+    return v ? (v.textContent || '').replace(/\s+/g, ' ').trim() : '';
+  }
+  function norm(t) { return String(t || '').replace(/\s+/g, ' ').trim(); }
+
+  function findHost() {
+    return document.querySelector('app-single-select[id*="' + MT + '"]')
+        || document.querySelector('[id*="' + MT + '"]');
+  }
+  function findNg() {
+    var h = findHost();
+    if (!h) return null;
+    return h.matches('ng-select') ? h : h.querySelector('ng-select');
+  }
+  function formlyField() {
+    var h = findHost();
+    return h ? (h.closest('formly-field') || h.closest('app-single-select') || h) : null;
+  }
+  function existingGroup() {
+    var ff = formlyField();
+    return ff && ff.parentNode ? ff.parentNode.querySelector(':scope > .nbca-mt-ng-group') : null;
+  }
+
+  function setDriving(on) {
+    driving = on;
+    if (on) document.documentElement.setAttribute('data-nbca-ng-driving', '1');
+    else document.documentElement.removeAttribute('data-nbca-ng-driving');
+  }
+
+  // Open the panel, run cb(optionEls) once options render, then close.
+  function withPanel(ng, cb) {
+    if (driving) return;
+    setDriving(true);
+    ngOpen(ng);
+    var tries = 0;
+    var iv = setInterval(function () {
+      tries++;
+      var opts = ngOptions();
+      if (opts.length) {
+        clearInterval(iv);
+        var handled = false;
+        try { handled = cb(opts) === true; } catch (e) {}
+        // If cb didn't itself pick an option (which closes the panel), close it.
+        if (!handled) ngClose(ng);
+        setTimeout(function () { setDriving(false); }, 80);
+        return;
+      }
+      if (tries > 20) { // ~1s
+        clearInterval(iv);
+        ngClose(ng);
+        setTimeout(function () { setDriving(false); }, 80);
+        try { cb(null); } catch (e) {}
+      }
+    }, 50);
+  }
+
+  function priceSplit(label) {
+    var m = /^(.*?)\s*[-\u2013\u2014]\s*\$\s*([\d,]+(?:\.\d{1,2})?)\s*$/.exec(norm(label));
+    return m ? { name: m[1].trim(), price: m[2] } : null;
+  }
+
+  function buildGroup(labels) {
+    var ff = formlyField();
+    if (!ff || !ff.parentNode || existingGroup()) return;
+
+    var ng = findNg();
+    var current = ng ? ngLabel(ng) : '';
+
+    var group = document.createElement('div');
+    group.className = 'nbca-radio-group nbca-mt-ng-group';
+    group.setAttribute('role', 'radiogroup');
+    group.setAttribute('aria-label', 'Member Type');
+
+    labels.forEach(function (label, idx) {
+      var rid = 'nbca-mtng-' + idx + '-' + Math.random().toString(36).slice(2, 7);
+      var row = document.createElement('label');
+      row.className = 'nbca-radio-option';
+      row.setAttribute('for', rid);
+
+      var input = document.createElement('input');
+      input.type = 'radio';
+      input.name = 'nbca-member-type-ng';
+      input.id = rid;
+      input.value = label;
+      if (current && current === label) input.checked = true;
+      input.addEventListener('change', function () {
+        if (!input.checked || gaveUp) return;
+        var live = findNg();
+        if (!live) return;
+        withPanel(live, function (opts) {
+          if (!opts) return;
+          var want = label.toLowerCase();
+          for (var i = 0; i < opts.length; i++) {
+            if (norm(opts[i].textContent).toLowerCase() === want) {
+              opts[i].dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+              opts[i].dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+              opts[i].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+              // Verify the selection registered; if not, fall back.
+              setTimeout(function () {
+                var l2 = findNg();
+                if (!l2 || !ngLabel(l2)) fallback();
+              }, 150);
+              return true; // we picked — withPanel won't re-close
+            }
+          }
+          return false;
+        });
+      });
+
+      var span = document.createElement('span');
+      span.className = 'nbca-radio-label';
+      var sp = priceSplit(label);
+      if (sp) {
+        span.textContent = sp.name;
+        row.appendChild(input);
+        row.appendChild(span);
+        var pill = document.createElement('span');
+        pill.className = 'nbca-radio-price';
+        pill.style.cssText = 'margin-left:auto;padding-left:12px;font-weight:700;color:#005189;white-space:nowrap;';
+        pill.textContent = '$' + sp.price;
+        row.appendChild(pill);
+      } else {
+        span.textContent = label;
+        row.appendChild(input);
+        row.appendChild(span);
+      }
+      group.appendChild(row);
+    });
+
+    // Heading, since the original "Member Type" label may live in the hidden
+    // control's own markup.
+    var heading = document.createElement('div');
+    heading.className = 'nbca-radio-heading';
+    heading.style.cssText = 'margin:6px 0 4px;font-weight:600;color:#1a1a1a;';
+    heading.textContent = 'Member Type';
+
+    ff.parentNode.insertBefore(group, ff);
+    group.parentNode.insertBefore(heading, group);
+
+    var host = findHost();
+    if (host) host.classList.add('nbca-ng-hidden');
+  }
+
+  function fallback() {
+    gaveUp = true;
+    var g = existingGroup();
+    if (g) {
+      var h = g.previousElementSibling;
+      if (h && h.classList.contains('nbca-radio-heading')) h.remove();
+      g.remove();
+    }
+    var host = findHost();
+    if (host) host.classList.remove('nbca-ng-hidden');
+  }
+
+  function tick() {
+    if (gaveUp) return;
+    var ng = findNg();
+    if (!ng) return; // not on the Member Type step
+
+    var group = existingGroup();
+    if (group) {
+      var host = findHost();
+      if (host && !host.classList.contains('nbca-ng-hidden')) host.classList.add('nbca-ng-hidden');
+      var cur = ngLabel(ng);
+      var inputs = group.querySelectorAll('input[type="radio"]');
+      for (var i = 0; i < inputs.length; i++) {
+        var should = (inputs[i].value === cur);
+        if (inputs[i].checked !== should) inputs[i].checked = should;
+      }
+      return;
+    }
+
+    if (reading || driving) return;
+    reading = true;
+    withPanel(ng, function (opts) {
+      reading = false;
+      if (!opts || !opts.length) return; // leave native dropdown as fallback
+      var labels = [];
+      for (var i = 0; i < opts.length; i++) {
+        var t = norm(opts[i].textContent);
+        if (t) labels.push(t);
+      }
+      if (labels.length) buildGroup(labels);
+    });
+  }
+
+  tick();
+  setInterval(tick, 600);
+  if (document.body) {
+    try { new MutationObserver(tick).observe(document.body, { childList: true, subtree: true }); } catch (e) {}
+  }
+
+  window.nbcaMtNgDebug = function () {
+    var ng = findNg();
+    return {
+      onStep: !!ng,
+      hostId: (findHost() || {}).id || null,
+      shownValue: ng ? ngLabel(ng) : null,
+      radioGroup: !!existingGroup(),
+      radios: existingGroup() ? existingGroup().querySelectorAll('input[type="radio"]').length : 0,
+      gaveUp: gaveUp
     };
   };
 })();
