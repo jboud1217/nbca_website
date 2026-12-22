@@ -1,0 +1,5 @@
+# Member data — NEVER commit to this public repo (served via jsDelivr).
+# These hold PII, temp passwords, and magic links.
+*.csv
+*.xlsx
+*.xls
