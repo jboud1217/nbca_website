@@ -286,6 +286,12 @@ function nbcaFormKind(pathname) {
        forms), which already have their own Material chrome around them. */
     + ' #component-wrap input[type="text"]:not(.mat-input-element), #component-wrap input[type="password"]:not(.mat-input-element), #component-wrap input[type="email"]:not(.mat-input-element) { padding: 10px 12px; border: 1px solid #d6dde3; border-radius: 8px; font-size: 1rem; max-width: 360px; margin: 6px 0; transition: border-color 0.2s, box-shadow 0.2s; }'
     + ' #component-wrap input[type="text"]:not(.mat-input-element):focus, #component-wrap input[type="password"]:not(.mat-input-element):focus, #component-wrap input[type="email"]:not(.mat-input-element):focus { outline: none; border-color: #005189; box-shadow: 0 0 0 3px rgba(0,81,137,0.12); }'
+    /* ...but NOT the search box inside the membership form's Shoelace Member
+       Type dropdown (or any other ngforms combobox). It's a light-DOM
+       <input type="text"> nested in sl-select, so the border + max-width:360px
+       above split it into a mismatched inner box. Let the Shoelace control own
+       its own appearance. */
+    + ' #component-wrap sl-select input[type="text"], #component-wrap sl-combobox input[type="text"], #component-wrap app-single-select input[type="text"] { border: 0 !important; border-radius: 0 !important; max-width: none !important; margin: 0 !important; box-shadow: none !important; }'
     /* Submit buttons in inner content. Exclude Material (mat-flat-button,
        mat-button, etc.) and Shoelace (sl-button) so we don't double-style
        login / reset-password / retrieve-username / member-profile pages,
